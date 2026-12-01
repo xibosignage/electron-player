@@ -1,0 +1,24 @@
+#!/bin/sh
+# Starts the player as a kiosk on a Wayland display server such as Ubuntu Frame.
+# Used by the `daemon` app; runs after the gnome extension's command-chain.
+#
+# Extra Chromium switches can be added with:
+#   snap set xibo-player kiosk-args="--switch1 --switch2"
+
+WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+real_socket="$XDG_RUNTIME_DIR/../$WAYLAND_DISPLAY"
+
+# The display server may still be starting at boot: wait for its socket.
+if [ ! -S "$real_socket" ]; then
+  echo "kiosk-launch: waiting for Wayland socket $real_socket"
+  until [ -S "$real_socket" ]; do sleep 1; done
+fi
+
+# Make the socket visible inside this snap's private runtime directory.
+[ -d "$XDG_RUNTIME_DIR" ] || mkdir -m 700 "$XDG_RUNTIME_DIR"
+ln -sf "$real_socket" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+export WAYLAND_DISPLAY
+unset DISPLAY
+
+# shellcheck disable=SC2046 # kiosk-args is intentionally word-split
+exec "$SNAP/xibo-player" --no-sandbox --ozone-platform=wayland $(snapctl get kiosk-args) "$@"
