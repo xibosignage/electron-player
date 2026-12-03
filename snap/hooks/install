@@ -1,0 +1,9 @@
+#!/bin/sh
+# Ubuntu Core has no desktop session to start the player, so run it as a service
+# there by default. Everywhere else the service stays off unless enabled with
+# `snap set xibo-player daemon=true`.
+if grep -q -e snap_core= -e snapd_recovery_mode= /proc/cmdline; then
+  snapctl set daemon=true
+else
+  snapctl set daemon=false
+fi
