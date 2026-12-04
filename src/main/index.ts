@@ -1911,37 +1911,68 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
+  /**
+   * Removes the `frame-ancestors` directive from a Content-Security-Policy value so the
+   * document can be embedded anywhere. Returns null when nothing remains of the policy.
+   */
+  const stripCspFrameAncestors = (csp: string): string | null => {
+    const remaining = csp
+      .split(';')
+      .map((directive) => directive.trim())
+      .filter((directive) => directive.length > 0 && !/^frame-ancestors\b/i.test(directive));
+
+    return remaining.length === 0 ? null : remaining.join('; ');
+  };
+
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
 
-    // Set these headers on the player's own documents only, leaving third party responses
-    // (a site shown in a Webpage widget) with the headers their own server sent.
+    // Set these headers on the player's own documents only. Third party responses (a site
+    // shown in a Webpage widget) keep their own headers except for framing restrictions.
     const isPlayerContent = details.url.startsWith('file://')
       || details.url.startsWith('http://localhost:9696')
       || (is.dev && Boolean(rendererUrl) && details.url.startsWith(rendererUrl as string));
 
-    if (!isPlayerContent) {
-      callback({});
-      return;
+    const responseHeaders: Record<string, string[]> = { ...details.responseHeaders };
+
+    if (isPlayerContent) {
+      responseHeaders['Content-Security-Policy'] = [
+        // Permissive by design: the player renders arbitrary CMS content (widgets, HTML
+        // packages, embedded code) that may load scripts, styles, fonts, media, data and
+        // frames from any site, so no directive is narrowed. Every other directive falls
+        // back to default-src. `*` matches any http(s)/ws(s) origin, including the local
+        // file server, but not data: or blob:, so those are listed explicitly (blob: is
+        // needed for in-memory media and the pdf.js worker in CMS widget bundles).
+        "default-src * 'self' data: blob: 'unsafe-inline' 'unsafe-eval';",
+      ];
+      // 'Access-Control-Allow-Origin': ['http://localhost:5173'],  // Allow any domain to access
+      responseHeaders['Access-Control-Allow-Methods'] = ['GET, POST, PUT, DELETE, OPTIONS'];  // Allowed methods
+      responseHeaders['Access-Control-Allow-Headers'] = ['Content-Type, Authorization', 'x-preview-jwt'];  // Allowed headers
+    } else {
+      // Widget content (e.g. a Webpage widget target) is embedded in iframes that sit under a
+      // top-level file:// page. A site that sends `frame-ancestors` or `X-Frame-Options` blocks
+      // that embedding — `frame-ancestors *` still does not match a file:// ancestor, which
+      // surfaces as ERR_BLOCKED_BY_RESPONSE. There is no security boundary to protect here
+      // (a widget already controls the whole screen), so strip just the framing restrictions
+      // and leave every other header the site sent untouched.
+      for (const headerName of Object.keys(responseHeaders)) {
+        const lower = headerName.toLowerCase();
+        if (lower === 'x-frame-options' || lower === 'frame-options') {
+          delete responseHeaders[headerName];
+        } else if (lower === 'content-security-policy' || lower === 'content-security-policy-report-only') {
+          const stripped = responseHeaders[headerName]
+            .map((value) => stripCspFrameAncestors(value))
+            .filter((value): value is string => value != null);
+          if (stripped.length === 0) {
+            delete responseHeaders[headerName];
+          } else {
+            responseHeaders[headerName] = stripped;
+          }
+        }
+      }
     }
 
-    callback({
-      responseHeaders: {
-        ...details.responseHeaders,
-        'Content-Security-Policy': [
-          // Permissive by design: the player renders arbitrary CMS content (widgets, HTML
-          // packages, embedded code) that may load scripts, styles, fonts, media, data and
-          // frames from any site, so no directive is narrowed. Every other directive falls
-          // back to default-src. `*` matches any http(s)/ws(s) origin, including the local
-          // file server, but not data: or blob:, so those are listed explicitly (blob: is
-          // needed for in-memory media and the pdf.js worker in CMS widget bundles).
-          "default-src * 'self' data: blob: 'unsafe-inline' 'unsafe-eval';",
-        ],
-        // 'Access-Control-Allow-Origin': ['http://localhost:5173'],  // Allow any domain to access
-        'Access-Control-Allow-Methods': ['GET, POST, PUT, DELETE, OPTIONS'],  // Allowed methods
-        'Access-Control-Allow-Headers': ['Content-Type, Authorization', 'x-preview-jwt']  // Allowed headers
-      }
-    });
+    callback({ responseHeaders });
   });
   session.defaultSession.setPermissionRequestHandler((_, permission, callback) => {
     if (permission === 'geolocation') {
