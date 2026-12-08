@@ -1925,6 +1925,14 @@ app.whenReady().then(() => {
   };
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    // X-Frame-Options and the CSP frame-ancestors directive only affect documents shown inside
+    // a frame. There is nothing to change on any other resource (scripts, XHR, images, fonts),
+    // so only touch sub-frame responses and pass everything else through untouched.
+    if (details.resourceType !== 'subFrame') {
+      callback({});
+      return;
+    }
+
     const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
 
     // Set these headers on the player's own documents only. Third party responses (a site
@@ -1949,17 +1957,18 @@ app.whenReady().then(() => {
       responseHeaders['Access-Control-Allow-Methods'] = ['GET, POST, PUT, DELETE, OPTIONS'];  // Allowed methods
       responseHeaders['Access-Control-Allow-Headers'] = ['Content-Type, Authorization', 'x-preview-jwt'];  // Allowed headers
     } else {
-      // Widget content (e.g. a Webpage widget target) is embedded in iframes that sit under a
-      // top-level file:// page. A site that sends `frame-ancestors` or `X-Frame-Options` blocks
-      // that embedding — `frame-ancestors *` still does not match a file:// ancestor, which
-      // surfaces as ERR_BLOCKED_BY_RESPONSE. There is no security boundary to protect here
-      // (a widget already controls the whole screen), so strip just the framing restrictions
-      // and leave every other header the site sent untouched.
+      // A third party page (e.g. a Webpage widget target) is embedded in an iframe that sits
+      // under the player's top-level file:// page. A site that refuses framing can't render:
+      // X-Frame-Options, or a CSP frame-ancestors value such as 'none'/'self'/an allowlist,
+      // blocks under any top-level origin, and even `*` fails because it does not match a
+      // file:// ancestor. CSP is not enforced in report-only mode, and there is no security
+      // boundary to protect here (a widget already controls the whole screen), so drop just the
+      // framing-restriction headers/directives and leave every other header the site sent alone.
       for (const headerName of Object.keys(responseHeaders)) {
         const lower = headerName.toLowerCase();
         if (lower === 'x-frame-options' || lower === 'frame-options') {
           delete responseHeaders[headerName];
-        } else if (lower === 'content-security-policy' || lower === 'content-security-policy-report-only') {
+        } else if (lower === 'content-security-policy') {
           const stripped = responseHeaders[headerName]
             .map((value) => stripCspFrameAncestors(value))
             .filter((value): value is string => value != null);
