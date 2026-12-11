@@ -19,6 +19,7 @@
  * along with Xibo.  If not, see <http://www.gnu.org/licenses/>.
  */
 import { BrowserWindow, ipcMain, WebFrameMain } from 'electron';
+import { ActionBarSettings } from '../../shared/types';
 
 /**
  * Cursor handling for the CMS "Enable Mouse" display profile setting.
@@ -127,4 +128,12 @@ export const configureMouse = (win: BrowserWindow) => {
  */
 export const setMouseEnabled = (win: BrowserWindow, enabled: boolean) => {
   win.webContents.send('update-mouse-enabled', enabled);
+};
+
+/**
+ * Passes the CMS "Action Bar Mode" and "Action Bar Display Duration" settings on to the
+ * renderer, which owns the nav bar.
+ */
+export const setActionBar = (win: BrowserWindow, settings: ActionBarSettings) => {
+  win.webContents.send('update-action-bar', settings);
 };

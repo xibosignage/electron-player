@@ -21,6 +21,15 @@
 import { InputLayoutType, IXlrEvents } from "@xibosignage/xibo-layout-renderer";
 import { StateData } from "../main/common/state";
 
+/**
+ * The CMS "Action Bar Mode" (0 Hide, 1 Timed) and "Action Bar Display Duration" (seconds)
+ * display profile settings, as sent to the renderer. Null means the CMS sent no value.
+ */
+export interface ActionBarSettings {
+  mode: number | null;
+  displayDuration: number | null;
+}
+
 export interface ConfigData {
   platform: string;
   appType: string;
@@ -121,6 +130,7 @@ export interface PlayerAPI {
   onXlrSetWidgetDuration: (callback: (widgetId: string, duration: number) => void) => void;
   onUpdateDisplayTags: (callback: (tags: Record<string, string>) => void) => void;
   onUpdateMouseEnabled: (callback: (enabled: boolean) => void) => void;
+  onUpdateActionBar: (callback: (settings: ActionBarSettings) => void) => void;
   onMouseMoved: (callback: () => void) => void;
   onUpdateDataConnectors: (callback: (connectors: DataConnectorPayload[]) => void) => void;
   // Fired when a classic (non-data-connector) widget's data file has been

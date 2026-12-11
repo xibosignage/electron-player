@@ -50,6 +50,16 @@ function readCmsField(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
+/** Reads an integer display profile setting, treating a missing or non-numeric value as unset. */
+function toOptionalInt(value: unknown): number | null {
+  if (value === null || value === undefined || String(value).trim() === '') {
+    return null;
+  }
+
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
+}
+
 // Every settings file is also written to a copy with this suffix, used if the file itself is damaged.
 const BACKUP_SUFFIX = '.bak';
 
@@ -360,6 +370,12 @@ export class Config {
     // Off unless the CMS turns it on, as expected on a signage screen: the cursor then only
     // shows while the mouse is being moved (see updateCursor in renderer.ts).
     this.settings['enableMouse'] = registerDisplay.getSetting('enableMouse', '0') === '1';
+    // Unset on the windows and linux profile types today, in which case the renderer keeps
+    // its own default: Timed, for a few seconds.
+    this.settings['actionBarMode'] = toOptionalInt(registerDisplay.getSetting('actionBarMode', null));
+    this.settings['actionBarDisplayDuration'] = toOptionalInt(
+      registerDisplay.getSetting('actionBarDisplayDuration', null),
+    );
     this.settings['screenShotSize'] = Number(registerDisplay.getSetting('screenShotSize', 0)) || 0;
     this.settings['maxConcurrentDownloads'] = Math.max(
       1,
