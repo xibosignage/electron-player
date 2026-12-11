@@ -36,6 +36,7 @@ import { AxiosErrorCodes, describeRequestFailure, handleXmdsError } from '../com
 import { commandManager } from '../../shared/command/commandManager';
 import { StateData } from '../common/state';
 import { GetWeather } from './response/getWeather';
+import { AuthorisationCheck } from './authorisationCheck';
 
 // How long an XMDS request may go without receiving any data before it is abandoned. This is
 // an idle timeout, not a limit on the whole request, so a large response that keeps arriving
@@ -87,6 +88,11 @@ export class Xmds {
   private collectAgain = false;
 
   private schemaVersionError: string | null = null;
+
+  // The status the last successful RegisterDisplay in this collection returned, 0 if authorised
+  private registrationStatus: number | null = null;
+  // Re-registers every minute while the display waits for authorisation, see AuthorisationCheck
+  private authorisationCheck = new AuthorisationCheck(() => this.collect());
 
   constructor(private config: Config) {
     // Emitter
@@ -201,6 +207,7 @@ export class Xmds {
 
   private async collectOnce() {
     this.emitter.emit('collecting');
+    this.registrationStatus = null;
     try {
       await this.registerDisplay();
     } catch (error) {
@@ -212,6 +219,12 @@ export class Xmds {
       if (err.message === ErrorCodes.NotAuthorisedMsg) {
         return;
       }
+    }
+
+    // Until it is authorised the CMS sends no XMR key, so check again within a minute rather
+    // than at the next collection, and connect to XMR as soon as the display is authorised.
+    if (this.registrationStatus !== null) {
+      this.authorisationCheck.update(this.registrationStatus);
     }
 
     if (this.config.state.displayStatus === 0) {
@@ -360,6 +373,7 @@ export class Xmds {
         // with the ones last fetched successfully.
         const registerDisplay = new RegisterDisplay(data);
         await registerDisplay.parse();
+        this.registrationStatus = registerDisplay.status ?? 0;
         if (!forceScheduleUpdate) {
           this.cmsCheckSchedule = registerDisplay.checkSchedule || null;
           this.cmsCheckRf = registerDisplay.checkRf || null;
