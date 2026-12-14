@@ -1,7 +1,7 @@
 {
   "name": "xibo-player",
-  "version": "4.0.13",
-  "versionCode": 4013,
+  "version": "4.0.14",
+  "versionCode": 4014,
   "description": "Xibo Digital Signage Player",
   "main": "./dist/main/index.js",
   "scripts": {
