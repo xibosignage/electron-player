@@ -62,6 +62,7 @@ import {
   markFileFailed,
 } from './common/fileManager';
 import { runWithConcurrency } from './common/concurrency';
+import { setRequiredFilesDownloading } from './common/sspCreatives';
 import RequiredFiles from './xmds/response/requiredFiles';
 import Schedule from './xmds/response/schedule/schedule';
 import ScheduleManager from './common/scheduleManager';
@@ -1249,6 +1250,8 @@ const initXmdsEventHandlers = async function (config: Config, xmr: Xmr, win: Bro
         maxConcurrentDownloads,
       });
 
+      // SSP creatives wait while these download, so they never hold up scheduled content.
+      setRequiredFilesDownloading(true);
       await runWithConcurrency(data.files, maxConcurrentDownloads, async (file) => {
         // Skip if 'purgeAll' is in progress mid-iteration
         if (isPurging) {
@@ -1292,7 +1295,7 @@ const initXmdsEventHandlers = async function (config: Config, xmr: Xmr, win: Bro
         } else {
           return null;
         }
-      });
+      }).finally(() => setRequiredFilesDownloading(false));
     }
 
     // After a purge all, re-emit the schedule event so update-unique-layouts is re-sent with

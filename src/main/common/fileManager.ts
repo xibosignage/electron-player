@@ -55,7 +55,7 @@ export function setIsPurging(value: boolean) {
  *
  * @return The number of bytes written and their MD5.
  */
-async function downloadToFile(url: string, tempPath: string): Promise<{ size: number; md5: string }> {
+export async function downloadToFile(url: string, tempPath: string): Promise<{ size: number; md5: string }> {
     const response = await axios.get(url, {
         responseType: 'stream',
         timeout: 15000, // 15s without data
