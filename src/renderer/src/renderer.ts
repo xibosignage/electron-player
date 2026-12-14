@@ -27,7 +27,7 @@ import XiboLayoutRenderer, { ConsumerPlatform, ELayoutState, InputLayoutType, IX
 import DefaultLayout from './layout/defaultLayout';
 
 import { ConfigHandler } from './ConfigHandler';
-import { ConfigData, SspAdData } from '@shared/types';
+import { ActionBarSettings, ConfigData, SspAdData } from '@shared/types';
 import { htmlPackageDirName } from '@shared/htmlPackage';
 import logo from './assets/images/logo.png';
 import { DataConnectorManager } from './dataConnector/dataConnectorManager';
@@ -551,8 +551,23 @@ const onStatusWindowKeydown = (event: KeyboardEvent) => {
   showStatusWindowFn();
 };
 
-/** How long the nav bar and cursor stay on screen after the last mouse movement, in seconds. */
-const NAV_BAR_IDLE_TIMEOUT = 5;
+/** How long the cursor stays on screen after the last mouse movement, in seconds. */
+const CURSOR_IDLE_TIMEOUT = 5;
+
+/**
+ * How long the nav bar stays on screen after it is shown, in seconds, unless the CMS sets an
+ * "Action Bar Display Duration".
+ */
+const NAV_BAR_DEFAULT_DURATION = 5;
+
+/** CMS "Action Bar Mode" values. Android's Run Intent (2) means nothing here, so acts as Timed. */
+const ACTION_BAR_MODE_HIDE = 0;
+
+/** The CMS "Action Bar Mode" is Hide: the nav bar never shows. */
+let navBarHiddenByCms = false;
+
+/** The CMS "Action Bar Display Duration", in seconds. */
+let navBarDuration = NAV_BAR_DEFAULT_DURATION;
 
 let navBarHideTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -586,6 +601,10 @@ const hideNavBar = () => {
  * launch those two screens, and it is fixed across the top where it would sit over them.
  */
 const showNavBar = () => {
+  if (navBarHiddenByCms) {
+    return;
+  }
+
   if ($('#status').is(':visible') || $('#config').is(':visible')) {
     return;
   }
@@ -598,7 +617,7 @@ const showNavBar = () => {
 
   navBarHideTimer = setTimeout(() => {
     hideNavBar();
-  }, NAV_BAR_IDLE_TIMEOUT * 1000);
+  }, navBarDuration * 1000);
 };
 
 /**
@@ -640,7 +659,7 @@ const onMouseMoved = () => {
     mouseIdleTimer = null;
     mouseActive = false;
     updateCursor();
-  }, NAV_BAR_IDLE_TIMEOUT * 1000);
+  }, CURSOR_IDLE_TIMEOUT * 1000);
 
   mouseActive = true;
   updateCursor();
@@ -713,12 +732,39 @@ window.playerAPI.onUpdateMouseEnabled((enabled) => {
   setMouseEnabled(enabled);
 });
 
+/**
+ * Applies the CMS "Action Bar Mode" and "Action Bar Display Duration" settings, as on the
+ * Android, webOS and Tizen players: Hide keeps the nav bar off screen, Timed shows it at
+ * startup and on mouse movement for the display duration. Unset or unusable values keep the
+ * player's default of Timed for NAV_BAR_DEFAULT_DURATION seconds.
+ */
+const setActionBar = (settings: Partial<ActionBarSettings> | undefined) => {
+  const duration = Number(settings?.displayDuration);
+
+  navBarHiddenByCms = settings?.mode === ACTION_BAR_MODE_HIDE;
+  // Capped at a day: setTimeout fires at once for anything past about 24.8 days.
+  navBarDuration = duration > 0 ? Math.min(duration, 86400) : NAV_BAR_DEFAULT_DURATION;
+
+  if (navBarHiddenByCms) {
+    hideNavBar();
+  }
+};
+
+window.playerAPI.onUpdateActionBar((settings) => {
+  console.debug('[Renderer::onUpdateActionBar]', settings);
+  setActionBar(settings);
+});
+
 const init = async () => {
   const config = await window.apiHandler.loadConfig();
   console.debug('[RENDERER] init > config', config);
   window.config = config;
 
   setMouseEnabled(config.settings?.enableMouse === true);
+  setActionBar({
+    mode: config.settings?.actionBarMode,
+    displayDuration: config.settings?.actionBarDisplayDuration,
+  });
 
   document.removeEventListener('keydown', onStatusWindowKeydown); // Ensure we don't add multiple listeners
   document.addEventListener('keydown', onStatusWindowKeydown);

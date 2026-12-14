@@ -89,7 +89,7 @@ import { Faults, FaultCodes } from '../shared/faults/Faults';
 import Ssp from './common/ssp';
 import SspLayout from './xmds/response/schedule/events/sspLayout';
 import { isValidCmsTarget, performCmsTransfer } from './cms/transferCms';
-import { configureMouse, setMouseEnabled } from './common/mouse';
+import { configureMouse, setActionBar, setMouseEnabled } from './common/mouse';
 
 // Only one player may run at a time. A second copy (for example when both the Startup shortcut
 // and the autostart entry start one at login) would fight this one over port 9696, the
@@ -1122,6 +1122,10 @@ const initXmdsEventHandlers = async function (config: Config, xmr: Xmr, win: Bro
     const prevGeometry = JSON.stringify(getWindowGeometry());
     await config.setConfig(data);
     setMouseEnabled(win, config.settings.enableMouse === true);
+    setActionBar(win, {
+      mode: config.settings.actionBarMode ?? null,
+      displayDuration: config.settings.actionBarDisplayDuration ?? null,
+    });
 
     // Apply a changed offset/size from the display profile without waiting for a restart,
     // unless this is the first session after registering, which stays fullscreen.
