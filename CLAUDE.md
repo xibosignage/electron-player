@@ -17,7 +17,11 @@ npm run make       # Build + electron-forge make (creates installers)
 npm run rebuild    # Rebuild native modules (e.g. better-sqlite3 after Node version change)
 ```
 
-There is no dedicated lint or test script. ESLint is configured in `.eslintrc.js` (extends electron-toolkit + Google style, 2-space indent, max 130 chars/line).
+```bash
+node scripts/test-authorisation-check.mjs  # Check a display waiting for authorisation re-registers every minute, so XMR connects once authorised
+```
+
+There is no dedicated lint or test script; standalone checks like the one above exit non-zero on failure. ESLint is configured in `.eslintrc.js` (extends electron-toolkit + Google style, 2-space indent, max 130 chars/line).
 
 ## Development Setup
 
