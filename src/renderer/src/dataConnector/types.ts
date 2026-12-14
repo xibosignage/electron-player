@@ -26,7 +26,8 @@
  * CMS data connector test harness (views/dataset-data-connector-test-page.twig)
  * so a connector validated in the CMS behaves identically on the player.
  * The player additions are: a `from: 'xiboDC'` tag on every outbound message,
- * `requestId` correlation for `set`/`request`, and the `request`/`error` types.
+ * `requestId` correlation for `set`/`request`, the `request`/`error` types and
+ * the `displayTags` message.
  *
  * Kept in sync with the ChromeOS player's equivalent so connectors are portable.
  */
@@ -59,6 +60,7 @@ export type DcToPlayerMessage =
 
 export type PlayerToDcMessage =
     | { type: 'init'; id: number; params: { data: string } }
+    | { type: 'displayTags'; displayTags: Record<string, string> }
     | {
         type: 'response';
         requestId: number;

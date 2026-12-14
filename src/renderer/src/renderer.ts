@@ -299,6 +299,8 @@ const initXlrEventHandlers = function () {
 export const startApp = async () => {
   const config = await window.apiHandler.getConfig();
 
+  dataConnectorManager.setDisplayTags(config.displayTags ?? {});
+
   const xlrOptions: Partial<OptionsType> = {
     appHost: APP_HOST,
     // Extracted HTML Packages live under the library directory, which the local
@@ -430,6 +432,7 @@ window.playerAPI.onUpdateDisplayTags((tags) => {
   if (xlr) {
     xlr.config.displayTags = tags;
   }
+  dataConnectorManager.setDisplayTags(tags ?? {});
 });
 
 window.playerAPI.onUpdateDataConnectors((connectors) => {
