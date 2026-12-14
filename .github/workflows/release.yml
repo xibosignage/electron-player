@@ -48,8 +48,9 @@ env:
 
 jobs:
   build-linux:
-    # We'll run on Ubuntu as it's required for .deb and .snap packages
-    runs-on: ubuntu-latest
+    # We'll run on Ubuntu as it's required for .deb and .snap packages. snapcraft --destructive-mode builds on the
+    # runner itself, so it must match the snap's base (core24 = Ubuntu 24.04); ubuntu-latest is now 26.04.
+    runs-on: ubuntu-24.04
 
     # Skipped when a manual run asks for Windows only, which is the usual case.
     if: github.event_name == 'release' || inputs.platforms != 'windows'
