@@ -772,7 +772,7 @@ function setWidgetDisplayTags(isMainFrame: boolean, frameProcessId: number, fram
     }
 
     // A copy, as JSON in a script (no HTML), so no value can break out of it.
-    const tags = JSON.stringify({ ...config.displayTags });
+    const tags = JSON.stringify(config.displayTags ?? {});
     frame.executeJavaScript(
       '(function(t){ if (window.xiboIC && typeof xiboICTargetId !== "undefined") '
       + 'xiboIC.set(xiboICTargetId, "displayTags", t); })(' + tags + ')',

@@ -154,14 +154,14 @@ export class DataConnectorManager {
      * sees them as `window.displayTags`. Connectors are not restarted.
      */
     setDisplayTags(displayTags: Record<string, string>) {
-        this.displayTags = { ...displayTags };
+        this.displayTags = displayTags;
 
         for (const host of this.hosts.values()) {
-            this.postDisplayTags(host);
+            this.sendDisplayTags(host);
         }
     }
 
-    private postDisplayTags(host: ConnectorHost) {
+    private sendDisplayTags(host: ConnectorHost) {
         const msg: PlayerToDcMessage = { type: 'displayTags', displayTags: this.displayTags };
         host.iframe.contentWindow?.postMessage(msg, '*');
     }
@@ -324,7 +324,7 @@ export class DataConnectorManager {
         switch (msg.type) {
             case 'loaded':
                 // Before init, so the tags are set when the connector's onInit runs.
-                this.postDisplayTags(host);
+                this.sendDisplayTags(host);
                 host.iframe.contentWindow?.postMessage({
                     type: 'init',
                     id: dataSetId,
