@@ -19,14 +19,17 @@
  * along with Xibo.  If not, see <http://www.gnu.org/licenses/>.
  */
 /**
- * Checks SSP prefetch (src/main/common/sspPrefetch.ts) and the SSP creative cache
- * (src/main/common/sspCreatives.ts). Run with:
+ * Checks SSP prefetch (src/main/common/sspPrefetch.ts), the SSP creative cache
+ * (src/main/common/sspCreatives.ts), the download limits in src/main/common/fileManager.ts and
+ * the creative lookup in src/main/common/ssp.ts. Run with:
  *
  *     node scripts/test-ssp-prefetch.mjs
  *
  * A standalone script, not a unit test in a framework. It builds the modules under test with
  * esbuild (already present via Vite) so the real source is exercised, drives prefetch with a
- * virtual clock and a fake fetcher, and runs the cache against a temporary folder.
+ * virtual clock and a fake fetcher, and runs the cache against a temporary folder and downloads
+ * against a local HTTP server. Electron, SQLite and the player's config are stubbed out, since
+ * fileManager.ts and ssp.ts reach them at import.
  * Exits non-zero on failure.
  */
 /* eslint-env es2020 */
@@ -35,6 +38,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {createServer} from 'node:http';
 
 const outDir = mkdtempSync(join(tmpdir(), 'xibo-ssp-prefetch-'));
 const libraryDir = join(outDir, 'library');
@@ -94,23 +98,88 @@ const testExchangeResponse = '[' + [
   ['self-promotion\\/Portrait_Image.jpg', 'portrait-2'],
 ].map(([path, id]) => `{"url":"${cdn}${path}","creativeId":"${id}"}`).join(',') + ']';
 
+// Stand-ins for what fileManager.ts and ssp.ts reach at import: Electron, SQLite, the config.
+const stubs = {
+  electron: 'export const app = {};',
+  cheerio: 'export {};',
+  'dotenv/config': '',
+  './fileStore': 'export class FileStore { getAll() { return []; } }',
+  './state': 'export class State {}',
+  '../config/config': `export class Config { getSetting() { return ${JSON.stringify(libraryDir)}; } }`,
+  '../express': 'export const port = 9696;',
+};
+const stubPlugin = {
+  name: 'stubs',
+  setup(b) {
+    const escape = (path) => path.replace(/[./]/g, (c) => '\\' + c);
+    const filter = new RegExp('^(' + Object.keys(stubs).map(escape).join('|') + ')$');
+    b.onResolve({filter}, (args) => ({path: args.path, namespace: 'stub'}));
+    b.onLoad({filter: /.*/, namespace: 'stub'}, (args) => ({contents: stubs[args.path], loader: 'js'}));
+  },
+};
+
+// A local server for the download limits.
+const server = createServer((req, res) => {
+  if (req.url === '/small') {
+    res.writeHead(200, {'Content-Length': 10});
+    res.end('0123456789');
+  } else if (req.url === '/big-length') {
+    res.writeHead(200, {'Content-Length': 1000});
+    res.end('x'.repeat(1000));
+  } else if (req.url === '/big-chunked') {
+    // No Content-Length, so only counting the bytes can stop it.
+    res.writeHead(200);
+    for (let i = 0; i < 10; i++) res.write('x'.repeat(100));
+    res.end();
+  } else if (req.url === '/slow') {
+    // A byte every 50 ms, never ending: the 15 s idle timeout never fires.
+    res.writeHead(200);
+    const timer = setInterval(() => res.write('x'), 50);
+    res.on('close', () => clearInterval(timer));
+  } else {
+    res.writeHead(404);
+    res.end();
+  }
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+/**
+ * The message a promise rejects with, or 'resolved'.
+ * @param {Promise} promise
+ * @return {Promise<string>}
+ */
+const rejection = (promise) => promise.then(() => 'resolved', (e) => e.message);
+
 try {
   await build({
     entryPoints: {
       sspPrefetch: fileURLToPath(new URL('../src/main/common/sspPrefetch.ts', import.meta.url)),
       sspCreatives: fileURLToPath(new URL('../src/main/common/sspCreatives.ts', import.meta.url)),
+      fileManager: fileURLToPath(new URL('../src/main/common/fileManager.ts', import.meta.url)),
+      ssp: fileURLToPath(new URL('../src/main/common/ssp.ts', import.meta.url)),
+      sspAd: fileURLToPath(new URL('../src/main/xmds/response/schedule/sspAd.ts', import.meta.url)),
     },
     bundle: true,
+    // One copy of each module, so the cache's state is shared between the entry points.
+    splitting: true,
     format: 'esm',
     platform: 'node',
     outdir: outDir,
     outExtension: {'.js': '.mjs'},
+    // Bundled CommonJS packages (axios's dependencies) call require.
+    banner: {js: 'import {createRequire as __createRequire} from "module"; const require = __createRequire(import.meta.url);'},
+    plugins: [stubPlugin],
     logLevel: 'silent',
   });
-  const prefetch = await import(pathToFileURL(join(outDir, 'sspPrefetch.mjs')).href);
-  const creatives = await import(pathToFileURL(join(outDir, 'sspCreatives.mjs')).href);
+  const load = (name) => import(pathToFileURL(join(outDir, name + '.mjs')).href);
+  const prefetch = await load('sspPrefetch');
+  const creatives = await load('sspCreatives');
+  const {downloadToFile, purgeAll} = await load('fileManager');
+  const {default: Ssp} = await load('ssp');
+  const {SspAd} = await load('sspAd');
   const {parsePrefetchSpec, parsePrefetchResponse, SspPrefetch} = prefetch;
-  const {creativeFileName, candidateFileNames, SspCreativeCache, setRequiredFilesDownloading} = creatives;
+  const {creativeFileName, SspCreativeCache, setRequiredFilesDownloading} = creatives;
 
   section('Prefetch URL');
   {
@@ -177,12 +246,6 @@ try {
     check('a CreativeId cannot leave the library',
       creativeFileName({fileScheme: 'creativeId', url, creativeId: '../../etc/passwd'}), 'axe___.._etc_passwd');
     check('nothing to name it by', creativeFileName({fileScheme: 'fileName', url: 'https://cdn.test/'}), null);
-    check('an ad looks for its own name, then the file name',
-      candidateFileNames({fileScheme: 'creativeId', url: 'https://cdn.test/v/clip.mp4', creativeId: '9'}),
-      ['axe_9', 'axe_clip.mp4']);
-    check('a fileName ad has one name',
-      candidateFileNames({fileScheme: 'fileName', url: 'https://cdn.test/v/clip.mp4', creativeId: '9'}),
-      ['axe_clip.mp4']);
   }
 
   section('Prefetch calls');
@@ -237,35 +300,33 @@ try {
     await flush();
     check('each URL has its own 24 hours', calls.slice(3).map((c) => c[0]), ['https://b.test/p']);
 
-    // Asleep for three days. Both are seen again just before, so neither is dropped.
-    subject.add('https://a.test/p', 'creativeId');
-    subject.add('https://b.test/p||url||id', 'fileName');
+    // Asleep for three days.
     now += 3 * DAY;
     subject.tick();
     subject.tick();
     await flush();
     check('after a long sleep each is called once, not once per day missed', calls.length, 6);
 
-    // a is seen again, b is not.
-    now += 3 * DAY;
-    subject.add('https://a.test/p', 'creativeId');
-    now += 4 * DAY + 1;
-    subject.add('https://a.test/p', 'creativeId');
+    // As in the Windows player, a URL is kept however long it is since an ad carried it.
+    now += 10 * DAY;
     subject.tick();
-    check('a URL not seen for 7 days is dropped', subject.urls, ['https://a.test/p']);
+    await flush();
+    check('a URL no ad has carried for days is kept, and still called every 24 hours',
+      [subject.urls.length, calls.length], [2, 8]);
 
     const before = calls.length;
     subject.add('not a url');
     await flush();
-    check('an unusable URL is not held or called', [subject.urls.length, calls.length], [1, before]);
+    check('an unusable URL is not held or called', [subject.urls.length, calls.length], [2, before]);
 
     for (let i = 0; i < 30; i++) {
-      now += 1;
       subject.add(`https://many.test/${i}`);
     }
     await flush();
     check('no more than 20 URLs are held', subject.urls.length, 20);
-    check('the least recently seen are dropped first', subject.urls.includes('https://a.test/p'), false);
+    check('the first added are dropped first', [subject.urls[0], subject.urls[19]],
+      ['https://many.test/10', 'https://many.test/29']);
+    check('each new one was called once', calls.length, before + 30);
 
     subject.clear();
     check('clear forgets them all', subject.urls.length, 0);
@@ -279,8 +340,10 @@ try {
     const downloads = [];
     const failUrls = new Set();
 
-    const cache = new SspCreativeCache(() => libraryDir, async (url, tempPath) => {
+    const limitsSeen = [];
+    const cache = new SspCreativeCache(() => libraryDir, async (url, tempPath, limits) => {
       downloads.push(url);
+      limitsSeen.push(limits);
       if (failUrls.has(url)) {
         writeFileSync(tempPath, 'partial');
         throw new Error('connection reset');
@@ -299,8 +362,9 @@ try {
     check('saved under its name', existsSync(join(libraryDir, 'axe_a')), true);
     check('its last-used time is now', statSync(join(libraryDir, 'axe_a')).mtimeMs, now);
     check('one already on disk is not downloaded again', cache.enqueue('https://c.test/a.jpg', 'axe_a'), false);
-    check('find returns the first name on disk', cache.find(['axe_a.mp4', 'axe_a', 'axe_x']), 'axe_a');
-    check('find returns null when none is', cache.find(['axe_nope']), null);
+    check('has says whether it is on disk', [cache.has('axe_a'), cache.has('axe_nope')], [true, false]);
+    check('downloaded with a 500 MB cap and a 30 minute deadline', limitsSeen[0],
+      {maxBytes: 500 * 1024 * 1024, timeoutMs: 30 * 60 * 1000});
 
     failUrls.add('https://c.test/bad.mp4');
     cache.enqueue('https://c.test/bad.mp4', 'axe_bad.mp4');
@@ -333,6 +397,14 @@ try {
     now += 2 * DAY;
     check('using a creative restarts its week', cache.sweep(), []);
 
+    // Partial downloads: one left by a crash goes after a week, one still downloading stays.
+    writeFileSync(join(libraryDir, 'axe_crashed.1234.part'), 'x');
+    writeFileSync(join(libraryDir, 'axe_downloading.5678.part'), 'x');
+    utimesSync(join(libraryDir, 'axe_crashed.1234.part'), eightDaysAgo, eightDaysAgo);
+    utimesSync(join(libraryDir, 'axe_downloading.5678.part'), new Date(now), new Date(now));
+    check('an old partial download is deleted', cache.sweep(), ['axe_crashed.1234.part']);
+    check('a fresh one is left alone', existsSync(join(libraryDir, 'axe_downloading.5678.part')), true);
+
     // Low space: least recently used first, until there is enough.
     writeFileSync(join(libraryDir, 'axe_l1'), 'x');
     writeFileSync(join(libraryDir, 'axe_l2'), 'x');
@@ -361,10 +433,80 @@ try {
     full.enqueue('https://c.test/nospace.jpg', 'axe_nospace');
     await full.run();
     check('does not download when space cannot be freed', downloads.length, downloadsBefore);
-    check('having cleared every creative trying',
+    check('having cleared every creative trying, but not a partial download',
+      readdirSync(libraryDir).filter((n) => n.startsWith('axe_')), ['axe_downloading.5678.part']);
+
+    writeFileSync(join(libraryDir, 'axe_x'), 'x');
+    await purgeAll();
+    check('a purge all deletes every creative',
       readdirSync(libraryDir).filter((n) => n.startsWith('axe_')), []);
+    check('and nothing else', existsSync(join(libraryDir, 'notmine.jpg')), true);
+  }
+
+  section('Download limits');
+  {
+    const temp = join(outDir, 'download.part');
+    check('no limits: as before', (await downloadToFile(origin + '/big-chunked', temp)).size, 1000);
+    check('within the limits',
+      (await downloadToFile(origin + '/small', temp, {maxBytes: 100, timeoutMs: 5000})).size, 10);
+    check('Content-Length over the cap is refused up front',
+      await rejection(downloadToFile(origin + '/big-length', temp, {maxBytes: 100})),
+      'File is 1000 bytes, more than the 100 allowed');
+    check('without Content-Length it stops once past the cap',
+      await rejection(downloadToFile(origin + '/big-chunked', temp, {maxBytes: 100})),
+      'File is more than the 100 bytes allowed');
+    const started = Date.now();
+    check('a download still going at the deadline is stopped',
+      await rejection(downloadToFile(origin + '/slow', temp, {timeoutMs: 300})),
+      'Download did not finish within 300 ms');
+    check('at the deadline, not later', Date.now() - started < 5000, true);
+    rmSync(temp, {force: true});
+
+    // Through the cache, with a small cap: nothing is saved and the partial file is removed.
+    const capped = new SspCreativeCache(() => libraryDir,
+      (url, tempPath, limits) => downloadToFile(url, tempPath, {...limits, maxBytes: 100}), {
+        diskSpace: async () => ({free: 100 * 1024 ** 3, total: 100 * 1024 ** 3}),
+      });
+    capped.enqueue(origin + '/big-chunked', 'axe_toobig');
+    await capped.run();
+    check('a creative over the cap is not saved and leaves no partial file',
+      readdirSync(libraryDir).filter((n) => n.startsWith('axe_toobig')), []);
+  }
+
+  section('Creative lookup at play time');
+  {
+    const ssp = new Ssp({getSetting: () => libraryDir});
+    ssp.creatives = new SspCreativeCache(() => libraryDir, async (url, tempPath) => {
+      writeFileSync(tempPath, 'creative from ' + url);
+    }, {diskSpace: async () => ({free: 100 * 1024 ** 3, total: 100 * 1024 ** 3})});
+
+    const ad = (props) => Object.assign(new SspAd(), {isWrapperResolved: true}, props);
+
+    // Ad A has no CreativeId, so it is saved under its URL's file name.
+    const adA = ad({url: 'https://cdn-a.test/1/video.mp4', creativeId: ''});
+    ssp.cacheCreative(adA);
+    await ssp.creatives.run();
+    check('ad A is saved as axe_video.mp4', existsSync(join(libraryDir, 'axe_video.mp4')), true);
+    check('and plays from disk', ssp.playableUrl(adA), 'http://localhost:9696/files/axe_video.mp4');
+
+    // Ad B has a CreativeId and a URL with the same file name. It must not get ad A's creative.
+    const adB = ad({url: 'https://cdn-b.test/2/video.mp4', creativeId: 'adB'});
+    check('ad B does not play ad A\'s axe_video.mp4, it streams', ssp.playableUrl(adB),
+      'https://cdn-b.test/2/video.mp4');
+    await ssp.creatives.run();
+    check('while its own creative downloads as axe_adB', existsSync(join(libraryDir, 'axe_adB')), true);
+    check('which it plays next time', ssp.playableUrl(adB), 'http://localhost:9696/files/axe_adB');
+
+    // Turning SSP off still clears creatives not used for a week.
+    const old = new Date(Date.now() - 8 * DAY);
+    utimesSync(join(libraryDir, 'axe_video.mp4'), old, old);
+    await ssp.configure(false, '', null);
+    check('with SSP off, creatives not used for a week are cleared on register',
+      [existsSync(join(libraryDir, 'axe_video.mp4')), existsSync(join(libraryDir, 'axe_adB'))], [false, true]);
   }
 } finally {
+  server.closeAllConnections();
+  server.close();
   rmSync(outDir, {recursive: true, force: true});
 }
 

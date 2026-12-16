@@ -53,30 +53,63 @@ export function setIsPurging(value: boolean) {
 /**
  * Streams a download to tempPath, hashing it on the way.
  *
+ * Optional limits, for downloads from outside the CMS: the download fails once it is larger than
+ * maxBytes (straight away if Content-Length says so), or when it is still going after timeoutMs.
+ * The caller removes tempPath when it fails.
+ *
  * @return The number of bytes written and their MD5.
  */
-export async function downloadToFile(url: string, tempPath: string): Promise<{ size: number; md5: string }> {
-    const response = await axios.get(url, {
-        responseType: 'stream',
-        timeout: 15000, // 15s without data
-    });
+export async function downloadToFile(
+    url: string,
+    tempPath: string,
+    limits: { maxBytes?: number; timeoutMs?: number } = {},
+): Promise<{ size: number; md5: string }> {
+    const { maxBytes, timeoutMs } = limits;
+    const controller = timeoutMs ? new AbortController() : undefined;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
 
-    const hash = createHash('md5');
-    let size = 0;
+    try {
+        const response = await axios.get(url, {
+            responseType: 'stream',
+            timeout: 15000, // 15s without data
+            signal: controller?.signal,
+        });
 
-    await pipeline(
-        response.data,
-        new Transform({
-            transform(chunk: Buffer, _encoding, callback) {
-                hash.update(chunk);
-                size += chunk.length;
-                callback(null, chunk);
-            },
-        }),
-        fs.createWriteStream(tempPath),
-    );
+        const contentLength = Number(response.headers['content-length']);
+        if (maxBytes !== undefined && contentLength > maxBytes) {
+            response.data.destroy();
+            throw new Error(`File is ${contentLength} bytes, more than the ${maxBytes} allowed`);
+        }
 
-    return { size, md5: hash.digest('hex') };
+        const hash = createHash('md5');
+        let size = 0;
+
+        await pipeline(
+            response.data,
+            new Transform({
+                transform(chunk: Buffer, _encoding, callback) {
+                    hash.update(chunk);
+                    size += chunk.length;
+                    if (maxBytes !== undefined && size > maxBytes) {
+                        callback(new Error(`File is more than the ${maxBytes} bytes allowed`));
+                        return;
+                    }
+                    callback(null, chunk);
+                },
+            }),
+            fs.createWriteStream(tempPath),
+            { signal: controller?.signal },
+        );
+
+        return { size, md5: hash.digest('hex') };
+    } catch (e) {
+        if (controller?.signal.aborted) {
+            throw new Error(`Download did not finish within ${timeoutMs} ms`);
+        }
+        throw e;
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 // How much of a file to ask the CMS for in each XMDS request.
@@ -757,6 +790,16 @@ export async function purgeAll() {
 
         // Drop every extracted HTML Package along with the archives.
         removeAllPackages(xiboLibDir);
+
+        // And the SSP creatives (axe_*, see sspCreatives.ts), which are not in the database.
+        const libraryFiles = fs.existsSync(xiboLibDir) ? fs.readdirSync(xiboLibDir) : [];
+        for (const name of libraryFiles.filter(name => name.startsWith('axe_'))) {
+            try {
+                fs.rmSync(join(xiboLibDir, name), { force: true });
+            } catch (err) {
+                console.warn('[FileManager] purgeAll: could not delete SSP creative ' + name, { err });
+            }
+        }
 
         if (failed.length > 0) {
             console.error('[FileManager] purgeAll: some files could not be deleted from disk and were kept in the database', {

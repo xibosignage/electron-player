@@ -43,6 +43,13 @@ export const CREATIVE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const MIN_FREE_BYTES = 500 * 1024 * 1024;
 export const MIN_FREE_RATIO = 0.05;
 
+// A creative comes from a third party, so a download is stopped if it grows past this, or is still
+// going after this long. A slow or endless download would otherwise fill the disk, or hold up every
+// other creative in the queue. 500 MB is far above a signage video; 30 minutes lets a creative that
+// size finish on a slow (about 2.5 Mbit/s) connection.
+export const MAX_CREATIVE_BYTES = 500 * 1024 * 1024;
+export const DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+
 // How often the queue looks again while CMS files are downloading.
 const WAIT_FOR_REQUIRED_FILES_MS = 5000;
 
@@ -114,25 +121,12 @@ export function creativeFileName(options: CreativeNameOptions): string | null {
   return CREATIVE_PREFIX + safeName(creativeId);
 }
 
-/**
- * The names an ad's creative may be on disk as, best first: its own scheme's name, then the
- * file name form (prefetched without a CreativeId, or under a different scheme).
- */
-export function candidateFileNames(options: CreativeNameOptions): string[] {
-  const names: string[] = [];
-  const add = (name: string | null) => {
-    if (name && !names.includes(name)) {
-      names.push(name);
-    }
-  };
+export type DownloadLimits = {
+  maxBytes?: number;
+  timeoutMs?: number;
+};
 
-  add(creativeFileName(options));
-  add(creativeFileName({ ...options, fileScheme: 'fileName' }));
-
-  return names;
-}
-
-export type DownloadFn = (url: string, tempPath: string) => Promise<unknown>;
+export type DownloadFn = (url: string, tempPath: string, limits?: DownloadLimits) => Promise<unknown>;
 
 export type DiskSpace = { free: number; total: number };
 
@@ -175,13 +169,6 @@ export class SspCreativeCache {
   }
 
   /**
-   * The first of these names that is on disk, or null.
-   */
-  find(names: string[]): string | null {
-    return names.find(name => this.has(name)) ?? null;
-  }
-
-  /**
    * Marks a creative as used now, which restarts its week.
    */
   touch(name: string) {
@@ -191,10 +178,6 @@ export class SspCreativeCache {
     } catch (e) {
       console.debug('[SspCreativeCache] Could not mark ' + name + ' as used: ' + (e as Error).message);
     }
-  }
-
-  isQueued(name: string): boolean {
-    return this.queued.has(name);
   }
 
   /**
@@ -256,7 +239,7 @@ export class SspCreativeCache {
 
     try {
       console.log('[SspCreativeCache] Downloading ' + name + ' from ' + url);
-      await this.download(url, tempPath);
+      await this.download(url, tempPath, { maxBytes: MAX_CREATIVE_BYTES, timeoutMs: DOWNLOAD_TIMEOUT_MS });
       await fs.promises.rename(tempPath, path);
       this.touch(name);
       console.log('[SspCreativeCache] Downloaded ' + name);
@@ -267,9 +250,11 @@ export class SspCreativeCache {
   }
 
   /**
-   * Every creative on disk, least recently used first. Partial downloads are left out.
+   * Every creative on disk, least recently used first. Partial downloads are left out unless asked
+   * for: one left behind by a crash or power cut is cleared by the weekly rule, and one still
+   * downloading has a fresh modified time, so it is not.
    */
-  private list(): { name: string; usedAt: number }[] {
+  private list(includePartial = false): { name: string; usedAt: number }[] {
     let names: string[];
     try {
       names = fs.readdirSync(this.libraryDir());
@@ -278,7 +263,7 @@ export class SspCreativeCache {
     }
 
     return names
-      .filter(name => name.startsWith(CREATIVE_PREFIX) && !name.endsWith('.part'))
+      .filter(name => name.startsWith(CREATIVE_PREFIX) && (includePartial || !name.endsWith('.part')))
       .map(name => {
         try {
           const stat = fs.statSync(this.pathOf(name));
@@ -303,13 +288,13 @@ export class SspCreativeCache {
   }
 
   /**
-   * Deletes creatives not used for a week.
+   * Deletes creatives, and partial downloads, not used for a week.
    *
    * @return the names deleted
    */
   sweep(): string[] {
     const cutoff = this.now() - CREATIVE_RETENTION_MS;
-    return this.list()
+    return this.list(true)
       .filter(item => item.usedAt < cutoff)
       .filter(item => this.remove(item.name))
       .map(item => item.name);

@@ -27,7 +27,7 @@ import { Config } from '../config/config';
 import { SspAdData } from '../../shared/types';
 import { downloadToFile } from './fileManager';
 import { port as fileServerPort } from '../express';
-import { candidateFileNames, creativeFileName, SspCreativeCache } from './sspCreatives';
+import { creativeFileName, SspCreativeCache } from './sspCreatives';
 import { PrefetchCreative, SspPrefetch } from './sspPrefetch';
 
 // How often prefetch URLs are checked for a call due, and old creatives cleared.
@@ -110,6 +110,10 @@ export default class Ssp {
       this.isEnabled = false;
       this.adSpots = [];
       this.stopMaintenance();
+
+      // Clear creatives left from when SSP was on. This runs on every register, so they go a
+      // week after they were last used, as they would with SSP on.
+      this.creatives.sweep();
       console.debug('Not enabled.', { method: 'Ssp: configure' });
       return;
     }
@@ -604,14 +608,15 @@ export default class Ssp {
   }
 
   /**
-   * The names this ad's creative may be saved as, best first.
+   * The name this ad's creative is saved as, under its own file scheme, as the Windows player's
+   * Ad.GetFileName() does. Null if the ad is not resolved or there is nothing to name it by.
    */
-  private creativeNames(ad: SspAd): string[] {
+  private creativeName(ad: SspAd): string | null {
     if (!ad.isWrapperResolved || !ad.url) {
-      return [];
+      return null;
     }
 
-    return candidateFileNames({
+    return creativeFileName({
       fileScheme: ad.wrapperFileScheme,
       url: ad.url,
       creativeId: ad.creativeId,
@@ -619,12 +624,12 @@ export default class Ssp {
   }
 
   /**
-   * Queues this ad's creative to download, unless it is already on disk.
+   * Queues this ad's creative to download, unless it is already on disk or queued.
    */
   private cacheCreative(ad: SspAd) {
-    const names = this.creativeNames(ad);
-    if (names.length > 0 && this.creatives.find(names) === null) {
-      this.creatives.enqueue(ad.url, names[0]);
+    const name = this.creativeName(ad);
+    if (name !== null) {
+      this.creatives.enqueue(ad.url, name);
     }
   }
 
@@ -633,9 +638,9 @@ export default class Ssp {
    * SSP's own URL, streamed as before while the creative downloads for next time.
    */
   private playableUrl(ad: SspAd): string {
-    const name = this.creatives.find(this.creativeNames(ad));
+    const name = this.creativeName(ad);
 
-    if (name === null) {
+    if (name === null || !this.creatives.has(name)) {
       console.debug('[Ssp::playableUrl] Creative not downloaded yet, streaming it', { url: ad.url });
       this.cacheCreative(ad);
       return ad.url;

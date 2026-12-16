@@ -23,8 +23,9 @@
  * SSP prefetch (the xiboPrefetch VAST extension).
  *
  * An SSP can list the creatives it is about to run at a prefetch URL, which AXE passes on in a
- * wrapped ad. Each URL is held in memory, called when it is first received and then every 24
- * hours, however many ads carry it. The creatives it lists are downloaded ahead of play.
+ * wrapped ad. As in the Windows player (ExchangeManager.cs), each URL is held in memory, called
+ * when it is first received and then every 24 hours, however many ads carry it. The creatives it
+ * lists are downloaded ahead of play.
  *
  * The URL is one of:
  * - `<url>`: the response is an array of creative URLs
@@ -36,10 +37,8 @@
 // Called again this long after it was last called.
 export const PREFETCH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-// Dropped when no ad has carried it for this long.
-export const PREFETCH_FORGET_MS = 7 * 24 * 60 * 60 * 1000;
-
-// The most prefetch URLs held at once.
+// The most prefetch URLs held at once. Past this the first one added is dropped, so a URL with a
+// cache-buster cannot grow the list forever.
 export const MAX_PREFETCH_URLS = 20;
 
 // The most creatives taken from one response.
@@ -175,7 +174,6 @@ type PrefetchEntry = {
   spec: PrefetchSpec;
   fileScheme: string;
   lastCalled: number;
-  lastSeen: number;
 };
 
 // Calls a prefetch URL and returns its body.
@@ -202,14 +200,13 @@ export class SspPrefetch {
 
   /**
    * A wrapped ad carried this prefetch URL. A new URL is called straight away; one already held
-   * is only marked as seen, so it is still called once every 24 hours and not once per ad.
+   * is not, so it is called once every 24 hours and not once per ad.
    */
   add(raw: string, fileScheme: string = 'creativeId') {
     const key = (raw ?? '').trim();
     const existing = this.entries.get(key);
 
     if (existing) {
-      existing.lastSeen = this.now();
       existing.fileScheme = fileScheme;
       return;
     }
@@ -221,45 +218,28 @@ export class SspPrefetch {
     }
 
     if (this.entries.size >= MAX_PREFETCH_URLS) {
-      this.dropOldest();
+      // A Map keeps the order entries were added in, so the first key is the oldest.
+      const oldest = this.entries.keys().next().value as string;
+      this.entries.delete(oldest);
+      console.info('[SspPrefetch] Too many prefetch URLs, dropped ' + oldest);
     }
 
-    const entry: PrefetchEntry = { spec, fileScheme, lastCalled: this.now(), lastSeen: this.now() };
+    const entry: PrefetchEntry = { spec, fileScheme, lastCalled: this.now() };
     this.entries.set(key, entry);
     console.info('[SspPrefetch] New prefetch URL: ' + key, { count: this.entries.size });
 
     void this.call(entry);
   }
 
-  private dropOldest() {
-    let oldestKey: string | null = null;
-    let oldestSeen = Infinity;
-    for (const [key, entry] of this.entries) {
-      if (entry.lastSeen < oldestSeen) {
-        oldestSeen = entry.lastSeen;
-        oldestKey = key;
-      }
-    }
-
-    if (oldestKey !== null) {
-      this.entries.delete(oldestKey);
-      console.info('[SspPrefetch] Too many prefetch URLs, dropped ' + oldestKey);
-    }
-  }
-
   /**
-   * Run regularly (every hour). Forgets URLs no ad has carried for 7 days, and calls each URL
-   * last called 24 hours or more ago. Times are wall-clock, so after a sleep each due URL is
-   * called once, not once for every day missed.
+   * Run regularly (every hour). Calls each URL last called 24 hours or more ago. Times are
+   * wall-clock, so after a sleep each due URL is called once, not once for every day missed.
    */
   tick() {
     const now = this.now();
 
-    for (const [key, entry] of this.entries) {
-      if (now - entry.lastSeen >= PREFETCH_FORGET_MS) {
-        this.entries.delete(key);
-        console.info('[SspPrefetch] Not seen for 7 days, dropped ' + key);
-      } else if (now - entry.lastCalled >= PREFETCH_INTERVAL_MS) {
+    for (const entry of this.entries.values()) {
+      if (now - entry.lastCalled >= PREFETCH_INTERVAL_MS) {
         entry.lastCalled = now;
         void this.call(entry);
       }
