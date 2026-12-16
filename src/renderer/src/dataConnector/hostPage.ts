@@ -63,6 +63,8 @@ window.xiboDC = (function() {
 
     if (data.type === 'init') {
       window.xiboDC.initialise(data.id, data.params.data);
+    } else if (data.type === 'displayTags') {
+      window.xiboDC.setDisplayTags(data.displayTags);
     } else if (data.type === 'response') {
       var callbacks = pending[data.requestId];
       delete pending[data.requestId];

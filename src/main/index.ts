@@ -22,7 +22,9 @@ const fs = require('fs/promises');
 const { readFileSync } = require('fs');
 import { createHash } from 'crypto';
 import { installExtension, JQUERY_DEBUGGER } from 'electron-devtools-installer';
-import { app, WebContentsView, BrowserWindow, ipcMain, session, screen, powerSaveBlocker } from 'electron';
+import {
+  app, WebContentsView, BrowserWindow, ipcMain, session, screen, powerSaveBlocker, webFrameMain,
+} from 'electron';
 import { join } from 'path';
 import { optimizer, is, electronApp } from '@electron-toolkit/utils';
 import { Xmr } from '@xibosignage/xibo-communication-framework';
@@ -37,7 +39,7 @@ import icon from '../../resources/icon.png?asset';
 import { Config } from './config/config';
 import { Xmds, validateAndRegister } from './xmds/xmds';
 import { State } from './common/state';
-import { createFileServer } from './express';
+import { createFileServer, port as fileServerPort } from './express';
 import {
   downloadFile,
   downloadResourceFile,
@@ -753,6 +755,36 @@ const RENDERER_START_TIMEOUT_MS = 60 * 1000;
 let rendererStartTimer: NodeJS.Timeout | null = null;
 
 /**
+ * Gives an HTML widget the display's tags through xiboIC, once its frame has loaded. The player
+ * page is file:// and widgets come from the local file server, so the layout renderer can't
+ * reach into the widget frame; main can run script in any frame. Read in the widget with
+ * xiboIC.get(xiboICTargetId, 'displayTags'). Frames without xiboIC are left alone.
+ */
+function setWidgetDisplayTags(isMainFrame: boolean, frameProcessId: number, frameRoutingId: number) {
+  if (isMainFrame) {
+    return;
+  }
+
+  try {
+    const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+    if (!frame || !frame.url.startsWith(`http://localhost:${fileServerPort}/`)) {
+      return;
+    }
+
+    // A copy, as JSON in a script (no HTML), so no value can break out of it.
+    const tags = JSON.stringify(config.displayTags ?? {});
+    frame.executeJavaScript(
+      '(function(t){ if (window.xiboIC && typeof xiboICTargetId !== "undefined") '
+      + 'xiboIC.set(xiboICTargetId, "displayTags", t); })(' + tags + ')',
+    ).catch(() => {
+      // The frame went away before the script ran.
+    });
+  } catch {
+    // The frame went away.
+  }
+}
+
+/**
  * Reloads the renderer if it doesn't start playing within RENDERER_START_TIMEOUT_MS, for
  * example when XLR fails or hangs while starting. renderer-ready cancels it. Nothing is set
  * up while the player isn't configured, since the configuration screen never sends it.
@@ -831,6 +863,10 @@ const createWindow = async () => {
 
   // A renderer that loads but never starts playing isn't a crash, so it is watched separately.
   mainWindow.webContents.on('did-finish-load', () => watchRendererStart(mainWindow));
+
+  mainWindow.webContents.on('did-frame-finish-load', (_event, isMainFrame, frameProcessId, frameRoutingId) => {
+    setWidgetDisplayTags(isMainFrame, frameProcessId, frameRoutingId);
+  });
 
   // Pages can't open new windows. A new window would sit hidden behind this one, and passing the
   // URL to the OS would let any widget launch a local program. Links that stay in the page still

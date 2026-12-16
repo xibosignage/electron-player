@@ -263,6 +263,7 @@ export class Config {
       this.displayName = cmsData.displayName;
       this.xmdsVersion = cmsData.xmdsVersion;
       this.settings = cmsData.settings || {};
+      this.displayTags = cmsData.displayTags ?? {};
 
       // Restore the last known approval status so offline boots can still attempt collection.
       // Default 2 means not registered, which correctly blocks collection on a fresh install.
@@ -316,6 +317,7 @@ export class Config {
         xmdsVersion: this.xmdsVersion,
         settings: this.settings,
         displayStatus: this.state.displayStatus,
+        displayTags: this.displayTags,
       }, null, 2),
     );
   };

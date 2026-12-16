@@ -20,7 +20,7 @@
  */
 import { DataConnectorPayload } from '@shared/types';
 import { buildHostPage } from './hostPage';
-import { DcToPlayerMessage } from './types';
+import { DcToPlayerMessage, PlayerToDcMessage } from './types';
 
 // Stop a host only after this many consecutive ineligible assessments, so
 // criteria TTL expiry or geo flapping doesn't restart connectors needlessly.
@@ -79,6 +79,8 @@ export class DataConnectorManager {
     private writeStates = new Map<string, KeyWriteState>();
     private keyOwners = new Map<string, number>(); // dataKey -> dataSetId
     private warnedKeys = new Set<string>();
+
+    private displayTags: Record<string, string> = {};
 
     /**
      * @param appHost Base URL the local file server serves connector scripts
@@ -145,6 +147,23 @@ export class DataConnectorManager {
         } finally {
             this.isSyncing = false;
         }
+    }
+
+    /**
+     * Store the display's tags and send them to every running connector, which
+     * sees them as `window.displayTags`. Connectors are not restarted.
+     */
+    setDisplayTags(displayTags: Record<string, string>) {
+        this.displayTags = displayTags;
+
+        for (const host of this.hosts.values()) {
+            this.sendDisplayTags(host);
+        }
+    }
+
+    private sendDisplayTags(host: ConnectorHost) {
+        const msg: PlayerToDcMessage = { type: 'displayTags', displayTags: this.displayTags };
+        host.iframe.contentWindow?.postMessage(msg, '*');
     }
 
     /**
@@ -304,6 +323,8 @@ export class DataConnectorManager {
 
         switch (msg.type) {
             case 'loaded':
+                // Before init, so the tags are set when the connector's onInit runs.
+                this.sendDisplayTags(host);
                 host.iframe.contentWindow?.postMessage({
                     type: 'init',
                     id: dataSetId,

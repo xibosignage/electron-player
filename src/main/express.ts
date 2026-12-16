@@ -34,7 +34,7 @@ import { resolve, sep } from 'path';
 import { SCREENSHOT_DIR_NAME } from '../shared/utils/screenshotDirectory';
 
 const cors = (corsImport as any).default ?? corsImport;
-const port = 9696;
+export const port = 9696;
 let isListening = false;
 
 /**
