@@ -25,6 +25,17 @@ import { DateTime } from 'luxon';
 import { SspAd } from '../xmds/response/schedule/sspAd';
 import { Config } from '../config/config';
 import { SspAdData } from '../../shared/types';
+import { downloadToFile } from './fileManager';
+import { port as fileServerPort } from '../express';
+import { creativeFileName, SspCreativeCache } from './sspCreatives';
+import { PrefetchCreative, SspPrefetch } from './sspPrefetch';
+
+// How often prefetch URLs are checked for a call due, and old creatives cleared.
+const MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
+
+// Limits for a prefetch response, which is a short JSON list.
+const PREFETCH_TIMEOUT_MS = 30000;
+const PREFETCH_MAX_BYTES = 5 * 1024 * 1024;
 
 function getFirstElementChild(el: XmlElement): XmlElement | null {
   for (let i = 0; i < el.childNodes.length; i++) {
@@ -44,6 +55,7 @@ export default class Ssp {
 
   interval: NodeJS.Timeout | undefined;
   unwrapInterval: NodeJS.Timeout | undefined;
+  maintenanceInterval: NodeJS.Timeout | undefined;
 
   isEnabled: boolean = false;
   isAssessing: boolean = false;
@@ -58,13 +70,24 @@ export default class Ssp {
   averageDuration: number = 0;
   adSpots: SspAd[] = [];
   ads: SspAd[] = [];
-  prefetchUrls: string[] = [];
 
   config: Config;
+  creatives: SspCreativeCache;
+  prefetch: SspPrefetch;
 
   constructor(config: Config) {
     this.config = config;
     this.emitter = createNanoEvents<SspEvents>();
+    this.creatives = new SspCreativeCache(() => this.config.getSetting('library'), downloadToFile);
+    this.prefetch = new SspPrefetch(
+      async (url) => (await axios.get(url, {
+        responseType: 'text',
+        transformResponse: [(data) => data],
+        timeout: PREFETCH_TIMEOUT_MS,
+        maxContentLength: PREFETCH_MAX_BYTES,
+      })).data,
+      (creatives, fileScheme) => this.prefetchCreatives(creatives, fileScheme),
+    );
   }
 
   on<E extends keyof SspEvents>(event: E, callback: SspEvents[E]) {
@@ -86,10 +109,16 @@ export default class Ssp {
     if (!isEnabled || !hardwareKey) {
       this.isEnabled = false;
       this.adSpots = [];
+      this.stopMaintenance();
+
+      // Clear creatives left from when SSP was on. This runs on every register, so they go a
+      // week after they were last used, as they would with SSP on.
+      this.creatives.sweep();
       console.debug('Not enabled.', { method: 'Ssp: configure' });
       return;
     }
     this.isEnabled = true;
+    this.startMaintenance();
 
     this.interval = setInterval(async () => {
       await this.assess();
@@ -169,6 +198,9 @@ export default class Ssp {
         await this.reportError(adSpot.errorUrls, 303);
       } else {
         this.ads = this.ads.concat(ads);
+
+        // Download the creatives now, so they play from disk when their turn comes.
+        ads.forEach((ad) => this.cacheCreative(ad));
       }
 
       console.debug('[Ssp::unwrapNext] Unwrap complete', { method: 'Ssp: unwrapNext' });
@@ -238,6 +270,10 @@ export default class Ssp {
         }
 
         if (firstChild && firstChild.nodeName == 'Wrapper') {
+          // Registered once the whole wrapper is read, so it gets this wrapper's xiboFileScheme
+          // even when that extension comes after it.
+          let prefetchUrl: string | null = null;
+
           Array.from(firstChild.childNodes).forEach((wrapperElement) => {
             const wrapEl = wrapperElement as XmlElement;
             if (wrapEl.nodeType !== 1) {
@@ -259,10 +295,7 @@ export default class Ssp {
                     method: 'Ssp: request',
                   });
                 } else if (extType == 'prefetch' || extType == 'xiboPrefetch') {
-                  const prefetchUrl = extEl.textContent.trim();
-                  if (!this.prefetchUrls.includes(prefetchUrl)) {
-                    this.prefetchUrls.push(prefetchUrl);
-                  }
+                  prefetchUrl = extEl.textContent.trim();
                 } else if (extType == 'validType' || extType == 'xiboValidType') {
                   ad.wrapperAllowedTypes = extEl.textContent.trim().split(',');
                 } else if (extType == 'validDuration' || extType == 'xiboValidDuration') {
@@ -301,6 +334,10 @@ export default class Ssp {
               });
             }
           });
+
+          if (prefetchUrl) {
+            this.prefetch.add(prefetchUrl, ad.wrapperFileScheme);
+          }
 
           ad.isWrapperResolved = false;
         } else if (firstChild && firstChild.nodeName == 'InLine') {
@@ -516,7 +553,7 @@ export default class Ssp {
 
     const ad = resolved[0];
     return {
-      url: ad.url,
+      url: this.playableUrl(ad),
       xiboType: ad.xiboType,
       duration: ad.getDurationInSeconds(),
       width: ad.width,
@@ -553,7 +590,7 @@ export default class Ssp {
 
     if (ad) {
       const adData: SspAdData = {
-        url: ad.url,
+        url: this.playableUrl(ad),
         xiboType: ad.xiboType,
         duration: ad.getDurationInSeconds(),
         width: ad.width,
@@ -568,6 +605,97 @@ export default class Ssp {
 
     console.info('[Ssp::getAd] No ad available', { method: 'Ssp: getAd' });
     return null;
+  }
+
+  /**
+   * The name this ad's creative is saved as, under its own file scheme, as the Windows player's
+   * Ad.GetFileName() does. Null if the ad is not resolved or there is nothing to name it by.
+   */
+  private creativeName(ad: SspAd): string | null {
+    if (!ad.isWrapperResolved || !ad.url) {
+      return null;
+    }
+
+    return creativeFileName({
+      fileScheme: ad.wrapperFileScheme,
+      url: ad.url,
+      creativeId: ad.creativeId,
+    });
+  }
+
+  /**
+   * Queues this ad's creative to download, unless it is already on disk or queued.
+   */
+  private cacheCreative(ad: SspAd) {
+    const name = this.creativeName(ad);
+    if (name !== null) {
+      this.creatives.enqueue(ad.url, name);
+    }
+  }
+
+  /**
+   * The URL to play this ad's creative from: the local copy when it is on disk, otherwise the
+   * SSP's own URL, streamed as before while the creative downloads for next time.
+   */
+  private playableUrl(ad: SspAd): string {
+    const name = this.creativeName(ad);
+
+    if (name === null || !this.creatives.has(name)) {
+      console.debug('[Ssp::playableUrl] Creative not downloaded yet, streaming it', { url: ad.url });
+      this.cacheCreative(ad);
+      return ad.url;
+    }
+
+    console.debug('[Ssp::playableUrl] Playing creative from disk: ' + name);
+    this.creatives.touch(name);
+    return `http://localhost:${fileServerPort}/files/${encodeURIComponent(name)}`;
+  }
+
+  /**
+   * Queues the creatives a prefetch URL listed. One already on disk counts as used, so a
+   * creative the SSP still lists is kept.
+   */
+  private prefetchCreatives(creatives: PrefetchCreative[], fileScheme: string) {
+    for (const creative of creatives) {
+      const name = creativeFileName({
+        fileScheme,
+        url: creative.url,
+        creativeId: creative.creativeId,
+      });
+
+      if (name === null) {
+        continue;
+      }
+
+      if (this.creatives.has(name)) {
+        this.creatives.touch(name);
+      } else {
+        this.creatives.enqueue(creative.url, name);
+      }
+    }
+  }
+
+  /**
+   * Starts the hourly check for prefetch calls due and creatives to clear, if not running.
+   */
+  private startMaintenance() {
+    if (this.maintenanceInterval !== undefined) {
+      return;
+    }
+
+    this.creatives.sweep();
+    this.maintenanceInterval = setInterval(() => {
+      this.prefetch.tick();
+      this.creatives.sweep();
+    }, MAINTENANCE_INTERVAL_MS);
+  }
+
+  private stopMaintenance() {
+    if (this.maintenanceInterval !== undefined) {
+      clearInterval(this.maintenanceInterval);
+      this.maintenanceInterval = undefined;
+    }
+    this.prefetch.clear();
   }
 
   updateSspState() {
