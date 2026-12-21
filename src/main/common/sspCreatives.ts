@@ -23,8 +23,9 @@
  * The local cache of SSP creatives.
  *
  * Creatives are saved in the library as `axe_<CreativeId>`, or `axe_<last part of the URL>`, and
- * played from there once they are on disk. Electron's Chromium plays them without a file
- * extension, so unlike the Windows player no extension is added for videos. Until then the ad streams from the SSP as before.
+ * played from there once they are on disk. As in the Windows player, a video also gets its MIME
+ * subtype as an extension (`axe_<CreativeId>.mp4`): the layout renderer only plays a video whose
+ * URL ends in an extension it knows. Until then the ad streams from the SSP as before.
  *
  * The file's modified time is its "last used" time, so it survives a restart without a database.
  * A creative not used for a week is deleted, and when the disk runs low the least recently used
@@ -101,6 +102,8 @@ export type CreativeNameOptions = {
   fileScheme: string;
   url: string;
   creativeId?: string | null;
+  // The creative's MIME type, for example 'video/mp4'. A video gets its subtype as an extension.
+  mimeType?: string | null;
 };
 
 /**
@@ -108,17 +111,30 @@ export type CreativeNameOptions = {
  * - fileName scheme, or no CreativeId: `axe_<last part of the URL>`
  * - otherwise `axe_<CreativeId>`
  *
+ * A video whose name has no extension gets its MIME subtype as one, for example
+ * `axe_<CreativeId>.mp4`, as the Windows player does (Ad.GetFileName(), ExchangeManager.Prefetch()).
+ *
  * Returns null when there is nothing to name it by.
  */
 export function creativeFileName(options: CreativeNameOptions): string | null {
   const creativeId = options.creativeId == null ? '' : String(options.creativeId).trim();
 
+  let name: string;
   if (options.fileScheme === 'fileName' || creativeId === '' || creativeId === 'none') {
-    const last = safeName(lastPartOfUrl(options.url));
-    return last === '' ? null : CREATIVE_PREFIX + last;
+    name = safeName(lastPartOfUrl(options.url));
+    if (name === '') {
+      return null;
+    }
+  } else {
+    name = safeName(creativeId);
   }
 
-  return CREATIVE_PREFIX + safeName(creativeId);
+  const [type, subtype] = String(options.mimeType ?? '').trim().toLowerCase().split('/');
+  if (type === 'video' && subtype && !name.includes('.')) {
+    name += '.' + safeName(subtype);
+  }
+
+  return CREATIVE_PREFIX + name;
 }
 
 export type DownloadLimits = {

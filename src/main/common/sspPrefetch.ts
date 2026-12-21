@@ -29,9 +29,9 @@
  *
  * The URL is one of:
  * - `<url>`: the response is an array of creative URLs
- * - `<url>||<url property>||<CreativeId property>`: the response is an array of objects. The
- *   CreativeId property is optional. A fourth part (the Windows player's MIME type property, which
- *   it uses to add an extension to videos) is accepted and not needed here.
+ * - `<url>||<url property>||<CreativeId property>||<MIME type property>`: the response is an array
+ *   of objects. The CreativeId and MIME type properties are optional. As in the Windows player, a
+ *   video's MIME type gives its file an extension, so it is saved under the name the ad looks for.
  */
 
 // Called again this long after it was last called.
@@ -48,11 +48,13 @@ export type PrefetchSpec = {
   url: string;
   urlProp: string | null;
   idProp: string | null;
+  mimeProp: string | null;
 };
 
 export type PrefetchCreative = {
   url: string;
   creativeId: string | null;
+  mimeType: string | null;
 };
 
 function isHttpUrl(value: unknown): value is string {
@@ -80,7 +82,7 @@ export function parsePrefetchSpec(raw: string): PrefetchSpec | null {
   }
 
   if (parts.length === 1) {
-    return { url: parts[0], urlProp: null, idProp: null };
+    return { url: parts[0], urlProp: null, idProp: null, mimeProp: null };
   }
 
   // With || the response is a list of objects, and we must know where the URL is.
@@ -92,6 +94,7 @@ export function parsePrefetchSpec(raw: string): PrefetchSpec | null {
     url: parts[0],
     urlProp: parts[1],
     idProp: parts[2] || null,
+    mimeProp: parts[3] || null,
   };
 }
 
@@ -134,7 +137,7 @@ export function parsePrefetchResponse(body: unknown, spec: PrefetchSpec): Prefet
 
     if (spec.urlProp === null) {
       if (isHttpUrl(entry)) {
-        creative = { url: entry.trim(), creativeId: null };
+        creative = { url: entry.trim(), creativeId: null, mimeType: null };
       }
     } else if (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) {
       const record = entry as Record<string, unknown>;
@@ -142,11 +145,13 @@ export function parsePrefetchResponse(body: unknown, spec: PrefetchSpec): Prefet
 
       if (isHttpUrl(url)) {
         const id = spec.idProp ? record[spec.idProp] : null;
+        const mimeType = spec.mimeProp ? record[spec.mimeProp] : null;
         creative = {
           url: url.trim(),
           creativeId: (typeof id === 'string' || typeof id === 'number') && String(id).trim() !== ''
             ? String(id).trim()
             : null,
+          mimeType: typeof mimeType === 'string' && mimeType.trim() !== '' ? mimeType.trim() : null,
         };
       }
     }

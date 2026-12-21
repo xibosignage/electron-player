@@ -620,6 +620,7 @@ export default class Ssp {
       fileScheme: ad.wrapperFileScheme,
       url: ad.url,
       creativeId: ad.creativeId,
+      mimeType: ad.type,
     });
   }
 
@@ -661,6 +662,7 @@ export default class Ssp {
         fileScheme,
         url: creative.url,
         creativeId: creative.creativeId,
+        mimeType: creative.mimeType,
       });
 
       if (name === null) {

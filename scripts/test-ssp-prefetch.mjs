@@ -185,14 +185,14 @@ try {
   {
     const base = 'https://test-exchange.xibo-adspace.com/test/prefetch';
     check('a plain URL lists creative URLs', parsePrefetchSpec(base),
-      {url: base, urlProp: null, idProp: null});
+      {url: base, urlProp: null, idProp: null, mimeProp: null});
     check('url||urlProp||idProp', parsePrefetchSpec(base + '||url||creativeId'),
-      {url: base, urlProp: 'url', idProp: 'creativeId'});
-    check('a fourth part (the MIME type the Windows player reads) is accepted and ignored',
+      {url: base, urlProp: 'url', idProp: 'creativeId', mimeProp: null});
+    check('a fourth part is the MIME type property, as in the Windows player',
       parsePrefetchSpec(base + '||url||creativeId||mimeType'),
-      {url: base, urlProp: 'url', idProp: 'creativeId'});
+      {url: base, urlProp: 'url', idProp: 'creativeId', mimeProp: 'mimeType'});
     check('the CreativeId property is optional', parsePrefetchSpec(base + '||url'),
-      {url: base, urlProp: 'url', idProp: null});
+      {url: base, urlProp: 'url', idProp: null, mimeProp: null});
     check('|| without a URL property is refused', parsePrefetchSpec(base + '||||id'), null);
     check('not a URL is refused', parsePrefetchSpec('not a url'), null);
     check('not http is refused', parsePrefetchSpec('file:///etc/passwd'), null);
@@ -211,8 +211,8 @@ try {
       'https://adspace-assets.fra1.cdn.digitaloceanspaces.com/rtb/Signage-Ad-Landscape.jpg');
     check('objects for a plain URL are skipped', parsePrefetchResponse(testExchangeResponse, plain), []);
     check('a list of URLs', parsePrefetchResponse('["https://c.test/a.jpg","https://c.test/b.mp4"]', plain),
-      [{url: 'https://c.test/a.jpg', creativeId: null},
-        {url: 'https://c.test/b.mp4', creativeId: null}]);
+      [{url: 'https://c.test/a.jpg', creativeId: null, mimeType: null},
+        {url: 'https://c.test/b.mp4', creativeId: null, mimeType: null}]);
     check('an already parsed body is accepted', parsePrefetchResponse(['https://c.test/a.jpg'], plain).length, 1);
     check('not JSON gives nothing', parsePrefetchResponse('<html>oops</html>', plain), []);
     check('not an array gives nothing', parsePrefetchResponse('{"url":"https://c.test/a.jpg"}', objects), []);
@@ -220,12 +220,17 @@ try {
     check('entries missing the URL property, or not http, are skipped',
       parsePrefetchResponse([{creativeId: 1}, {url: 5}, {url: 'javascript:alert(1)'}, null, 'https://c.test/s.jpg',
         {url: 'https://c.test/ok.jpg'}], objects),
-      [{url: 'https://c.test/ok.jpg', creativeId: null}]);
+      [{url: 'https://c.test/ok.jpg', creativeId: null, mimeType: null}]);
     check('a number CreativeId is kept as text', parsePrefetchResponse([{url: 'https://c.test/a.jpg', creativeId: 42}],
       objects)[0].creativeId, '42');
     check('duplicates are taken once',
       parsePrefetchResponse([{url: 'https://c.test/a.jpg', creativeId: '1'}, {url: 'https://c.test/a.jpg', creativeId: '1'}],
         objects).length, 1);
+    const withMime = parsePrefetchSpec('https://x.test/p||url||creativeId||mimeType');
+    check('the MIME type is read when the fourth part names it',
+      parsePrefetchResponse([{url: 'https://c.test/v', creativeId: 'v1', mimeType: 'video/mp4'},
+        {url: 'https://c.test/i', creativeId: 'i1'}], withMime).map((c) => c.mimeType),
+      ['video/mp4', null]);
     const huge = Array.from({length: 5000}, (_, i) => `https://c.test/${i}.jpg`);
     check('a huge list is cut to 100', parsePrefetchResponse(huge, plain).length, 100);
   }
@@ -235,7 +240,19 @@ try {
     const url = 'https://cdn.test/path/Signage-Ad.jpg?sig=abc';
     check('CreativeId scheme', creativeFileName({fileScheme: 'creativeId', url, creativeId: 'landscape-1'}),
       'axe_landscape-1');
-    check('a video named by CreativeId gets no extension',
+    check('a video/mp4 ad named by CreativeId gets .mp4, as in the Windows player',
+      creativeFileName({fileScheme: 'creativeId', url: 'https://cdn.test/v/clip', creativeId: '123', mimeType: 'video/mp4'}),
+      'axe_123.mp4');
+    check('and video/webm gets .webm',
+      creativeFileName({fileScheme: 'creativeId', url: 'https://cdn.test/v/clip', creativeId: '123', mimeType: 'video/webm'}),
+      'axe_123.webm');
+    check('an image ad is unchanged',
+      creativeFileName({fileScheme: 'creativeId', url, creativeId: 'landscape-1', mimeType: 'image/jpeg'}),
+      'axe_landscape-1');
+    check('a video name that already has an extension keeps it',
+      creativeFileName({fileScheme: 'fileName', url: 'https://cdn.test/v/clip.mp4', creativeId: '1', mimeType: 'video/mp4'}),
+      'axe_clip.mp4');
+    check('a video without a known MIME type is unchanged',
       creativeFileName({fileScheme: 'creativeId', url: 'https://cdn.test/v/clip.mp4', creativeId: '123'}), 'axe_123');
     check('fileName scheme uses the last part of the URL, without the query',
       creativeFileName({fileScheme: 'fileName', url, creativeId: '123'}), 'axe_Signage-Ad.jpg');
@@ -496,6 +513,27 @@ try {
     await ssp.creatives.run();
     check('while its own creative downloads as axe_adB', existsSync(join(libraryDir, 'axe_adB')), true);
     check('which it plays next time', ssp.playableUrl(adB), 'http://localhost:9696/files/axe_adB');
+
+    // A video prefetched with a MIME type is saved under the name the ad looks for when it plays.
+    const spec = parsePrefetchSpec('https://x.test/p||url||creativeId||mimeType');
+    ssp.prefetchCreatives(parsePrefetchResponse(
+      [{url: 'https://cdn.test/v/landscape?sig=abc', creativeId: 'landscape-1', mimeType: 'video/mp4'}], spec),
+    'creativeId');
+    await ssp.creatives.run();
+    check('a prefetched video/mp4 is saved as axe_landscape-1.mp4',
+      existsSync(join(libraryDir, 'axe_landscape-1.mp4')), true);
+    const video = ad({url: 'https://cdn.test/v/landscape?sig=abc', creativeId: 'landscape-1', type: 'video/mp4'});
+    const videoUrl = ssp.playableUrl(video);
+    check('and the video ad plays that file', videoUrl, 'http://localhost:9696/files/axe_landscape-1.mp4');
+    // XLR's getFileExt (Generators.ts) takes what follows the last dot of the uri, and VideoMedia
+    // only plays mp4, webm or wmv.
+    check('so the layout renderer accepts its extension', videoUrl.split('.').pop(), 'mp4');
+
+    const image = ad({url: 'https://cdn.test/i/banner', creativeId: 'banner-1', type: 'image/jpeg'});
+    ssp.cacheCreative(image);
+    await ssp.creatives.run();
+    check('an image ad is saved and played without an extension', ssp.playableUrl(image),
+      'http://localhost:9696/files/axe_banner-1');
 
     // Turning SSP off still clears creatives not used for a week.
     const old = new Date(Date.now() - 8 * DAY);
