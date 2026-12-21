@@ -118,9 +118,31 @@ const stubPlugin = {
   },
 };
 
-// A local server for the download limits.
+// A wrapper pointing at an InLine ad, for an ad spot that resolves straight away.
+const vastWrapper = (tagUri) => `<VAST version="3.0"><Ad id="w1"><Wrapper>
+  <VASTAdTagURI>${tagUri}</VASTAdTagURI>
+</Wrapper></Ad></VAST>`;
+const vastInline = `<VAST version="3.0"><Ad id="i1"><InLine>
+  <AdTitle>Test ad</AdTitle>
+  <Creatives><Creative id="creative-1"><Linear>
+    <Duration>00:00:10</Duration>
+    <MediaFiles><MediaFile type="video/mp4" width="1920" height="1080">https://cdn.test/creative.mp4</MediaFile></MediaFiles>
+  </Linear></Creative></Creatives>
+</InLine></Ad></VAST>`;
+const vastRequests = [];
+
+// A local server for the download limits and the VAST requests.
 const server = createServer((req, res) => {
-  if (req.url === '/small') {
+  if (req.url.startsWith('/vast')) {
+    vastRequests.push(req.url);
+  }
+  if (req.url === '/vast-spot') {
+    res.writeHead(200, {'Content-Type': 'text/xml'});
+    res.end(vastWrapper(origin + '/vast-inline'));
+  } else if (req.url === '/vast-inline') {
+    res.writeHead(200, {'Content-Type': 'text/xml'});
+    res.end(vastInline);
+  } else if (req.url === '/small') {
     res.writeHead(200, {'Content-Length': 10});
     res.end('0123456789');
   } else if (req.url === '/big-length') {
@@ -541,6 +563,21 @@ try {
     await ssp.configure(false, '', null);
     check('with SSP off, creatives not used for a week are cleared on register',
       [existsSync(join(libraryDir, 'axe_video.mp4')), existsSync(join(libraryDir, 'axe_adB'))], [false, true]);
+  }
+
+  // electron-player#288: the immediate re-request used wrapperAdTagUri, which was never set.
+  section('A wrapper resolved straight away');
+  {
+    const ssp = new Ssp({getSetting: () => libraryDir, state: {width: 1920, height: 1080}});
+    const spot = Object.assign(new SspAd(), {url: origin + '/vast-spot'});
+    vastRequests.length = 0;
+
+    const ads = await ssp.request(spot.url, spot);
+
+    check('requests the wrapper\'s VASTAdTagURI, not an empty URL', vastRequests, ['/vast-spot', '/vast-inline']);
+    check('keeps the VASTAdTagURI', spot.wrapperAdTagUri, origin + '/vast-inline');
+    check('returns the resolved ad once', ads.length, 1);
+    check('resolved to the creative', ads[0]?.url, 'https://cdn.test/creative.mp4');
   }
 } finally {
   server.closeAllConnections();

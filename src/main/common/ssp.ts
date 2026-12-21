@@ -282,6 +282,8 @@ export default class Ssp {
 
             if (wrapEl.nodeName == 'VASTAdTagURI') {
               ad.url = wrapEl.textContent?.trim() || '';
+              // Requested straight away when this wrapper is itself wrapped, see below
+              ad.wrapperAdTagUri = ad.url;
             } else if (wrapEl.nodeName == 'Extensions') {
               Array.from(wrapEl.childNodes).forEach((extensionElement) => {
                 const extEl = extensionElement as XmlElement;
