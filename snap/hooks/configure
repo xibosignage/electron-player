@@ -1,0 +1,8 @@
+#!/bin/sh
+# Applies the `daemon` option to the kiosk service.
+case "$(snapctl get daemon)" in
+  true)  snapctl start --enable "$SNAP_INSTANCE_NAME.daemon" ;;
+  false) snapctl stop --disable "$SNAP_INSTANCE_NAME.daemon" ;;
+  "")    ;;  # Never set (refresh from an older revision): leave the service as it is.
+  *)     echo "daemon must be 'true' or 'false'" >&2; exit 1 ;;
+esac
